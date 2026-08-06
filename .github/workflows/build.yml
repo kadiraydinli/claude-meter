@@ -1,0 +1,38 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    permissions:
+      contents: write # tag builds publish a GitHub Release
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift test
+      - run: bash scripts/package.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ClaudeMeter-macos
+          path: dist/*.dmg
+      # version tags (v0.1.0 …) additionally publish the .dmg as a GitHub
+      # Release, so downloads live in the repo's Releases section
+      - uses: softprops/action-gh-release@v3
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: dist/*.dmg
+          body: |
+            Builds are **unsigned** — first launch requires one extra step:
+
+            **macOS:** if you see *"ClaudeMeter is damaged and can't be opened"*,
+            the app is fine; it's the quarantine flag on downloaded files.
+            After dragging the app to Applications, run:
+            ```sh
+            xattr -cr /Applications/ClaudeMeter.app
+            ```
+            (or allow it via System Settings → Privacy & Security → "Open Anyway")
+
+            Requires Claude Code installed and signed in on the same machine.
