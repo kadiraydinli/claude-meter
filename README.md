@@ -1,17 +1,23 @@
-# ClaudeMeter
-
-A tiny **native macOS menu bar app** that shows your **Claude Code usage at a
-glance** — session limit, weekly limits, and today's estimated token cost —
-without opening Claude Code and typing `/usage`.
-
-Fully native: Swift + AppKit/SwiftUI, built with SwiftPM, zero external
-dependencies and no telemetry.
+<div align="center">
+  <img src="docs/assets/icon.png" width="120" alt="ClaudeMeter icon">
+  <h1>ClaudeMeter</h1>
+  <p>A tiny <strong>native macOS menu bar app</strong> that shows your
+  <strong>Claude Code usage at a glance</strong> — session limit, weekly
+  limits, and today's estimated token cost — without opening Claude Code and
+  typing <code>/usage</code>.</p>
+  <p>Fully native: Swift + AppKit/SwiftUI, built with SwiftPM, zero external
+  dependencies and no telemetry.</p>
+</div>
 
 ## What it shows
 
 **In the menu bar:** a small gauge that fills as you use your 5-hour session
 quota, tinted along a heat scale (green → yellow → orange → red), with the
 used percentage next to it.
+
+<p align="center">
+  <img src="docs/assets/panel.png" width="340" alt="ClaudeMeter panel showing session and weekly limits, today's per-model cost, and settings">
+</p>
 
 **In the panel (click the gauge):**
 
