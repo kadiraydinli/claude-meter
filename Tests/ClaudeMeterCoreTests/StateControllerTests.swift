@@ -2,8 +2,8 @@ import XCTest
 @testable import ClaudeMeterCore
 
 // Ported from claude-meter-tauri/src-tauri/src/state.rs (refresh orchestration),
-// covering only the pure/synchronous parts here — async plumbing (token fetch,
-// network retry-once, timer loop) is exercised manually in Task 8.
+// covering only the pure/synchronous parts here — async plumbing (status line
+// snapshot poll, timer loop) is exercised manually.
 final class StateControllerTests: XCTestCase {
 
     let suiteName = "test-claudemeter-state"
@@ -21,61 +21,42 @@ final class StateControllerTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - mapError
-
-    func testMapErrorUnauthorized() {
-        XCTAssertEqual(StateController.mapError(.unauthorized), "unauthorized")
-    }
-
-    func testMapErrorHttpFormatsCode() {
-        XCTAssertEqual(StateController.mapError(.http(429)), "http_429")
-        XCTAssertEqual(StateController.mapError(.http(500)), "http_500")
-    }
-
-    func testMapErrorNetwork() {
-        XCTAssertEqual(StateController.mapError(.network("timed out")), "network")
-    }
-
-    func testMapErrorParse() {
-        XCTAssertEqual(StateController.mapError(.parse), "parse")
-    }
-
     // MARK: - todayRows
 
+    private func totals(_ model: String, input: UInt64, output: UInt64 = 0,
+                        cacheWrite: UInt64 = 0, cacheRead: UInt64 = 0) -> ModelTotals {
+        ModelTotals(model: model, usage: TokenUsage(input: input, output: output, cacheWrite: cacheWrite, cacheRead: cacheRead))
+    }
+
     func testTodayRowsFiltersZeroUsageModels() {
-        let byModel: [String: TokenUsage] = [
-            "claude-sonnet-4": TokenUsage(input: 100, output: 50, cacheWrite: 0, cacheRead: 0),
-            "<synthetic>": TokenUsage(input: 0, output: 0, cacheWrite: 0, cacheRead: 0),
-        ]
-        let (rows, _) = StateController.todayRows(from: byModel)
-        XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(rows.first?.model, "claude-sonnet-4")
+        let (rows, _) = StateController.todayRows(from: [
+            "claude-sonnet-4": totals("claude-sonnet-4", input: 100, output: 50),
+            "<synthetic>": ModelTotals(),
+        ])
+        XCTAssertEqual(rows.map(\.model), ["claude-sonnet-4"])
     }
 
     func testTodayRowsSortsByCostDescending() {
-        let byModel: [String: TokenUsage] = [
-            "claude-haiku-4": TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0), // $1
-            "claude-opus-4": TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0), // $5
-            "claude-sonnet-4": TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0), // $3
-        ]
-        let (rows, _) = StateController.todayRows(from: byModel)
-        XCTAssertEqual(rows.map(\.model), ["claude-opus-4", "claude-sonnet-4", "claude-haiku-4"])
+        let (rows, _) = StateController.todayRows(from: [
+            "claude-haiku-4-5": totals("claude-haiku-4-5", input: 1_000_000), // $1
+            "claude-opus-5": totals("claude-opus-5", input: 1_000_000), // $5
+            "claude-sonnet-4": totals("claude-sonnet-4", input: 1_000_000), // $3
+        ])
+        XCTAssertEqual(rows.map(\.model), ["claude-opus-5", "claude-sonnet-4", "claude-haiku-4-5"])
     }
 
-    func testTodayRowsTotalsFromCostCalculator() {
-        let byModel: [String: TokenUsage] = [
-            "claude-sonnet-4": TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0), // $3
-            "claude-opus-4": TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0), // $5
-        ]
-        let (_, total) = StateController.todayRows(from: byModel)
+    func testTodayRowsTotalIsSumOfModelCosts() {
+        let (_, total) = StateController.todayRows(from: [
+            "claude-sonnet-4": totals("claude-sonnet-4", input: 1_000_000), // $3
+            "claude-opus-5": totals("claude-opus-5", input: 1_000_000), // $5
+        ])
         XCTAssertEqual(total, 8.0, accuracy: 0.0001)
     }
 
     func testTodayRowsKeepsUnknownModelWithZeroCostButShowsTokens() {
-        let byModel: [String: TokenUsage] = [
-            "some-unknown-model": TokenUsage(input: 100, output: 50, cacheWrite: 0, cacheRead: 0),
-        ]
-        let (rows, total) = StateController.todayRows(from: byModel)
+        let (rows, total) = StateController.todayRows(from: [
+            "some-unknown-model": totals("some-unknown-model", input: 100, output: 50),
+        ])
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.cost, 0)
         XCTAssertEqual(rows.first?.tokens, 150)
@@ -83,11 +64,30 @@ final class StateControllerTests: XCTestCase {
     }
 
     func testTodayRowsTokensSumAllFourFields() {
-        let byModel: [String: TokenUsage] = [
-            "claude-sonnet-4": TokenUsage(input: 10, output: 20, cacheWrite: 30, cacheRead: 40),
-        ]
-        let (rows, _) = StateController.todayRows(from: byModel)
+        let (rows, _) = StateController.todayRows(from: [
+            "claude-sonnet-4": totals("claude-sonnet-4", input: 10, output: 20, cacheWrite: 30, cacheRead: 40),
+        ])
         XCTAssertEqual(rows.first?.tokens, 100)
+    }
+
+    // MARK: - primaryWindow (what the menu bar gauge tracks)
+
+    func testPrimaryWindowPrefersSession() {
+        let p = AppPayload(session: LimitWindow(utilization: 10, resetsAt: nil),
+                           weekly: LimitWindow(utilization: 82, resetsAt: nil), refreshSecs: 60, lang: "en")
+        XCTAssertEqual(p.primaryWindow?.utilization, 10)
+    }
+
+    func testPrimaryWindowFallsBackToWeeklyWithoutSession() {
+        let p = AppPayload(weekly: LimitWindow(utilization: 82, resetsAt: nil), refreshSecs: 60, lang: "en")
+        XCTAssertEqual(p.primaryWindow?.utilization, 82)
+        XCTAssertTrue(p.hasLimitData)
+    }
+
+    func testPrimaryWindowIsNilWithoutData() {
+        let p = AppPayload(refreshSecs: 60, lang: "en")
+        XCTAssertNil(p.primaryWindow)
+        XCTAssertFalse(p.hasLimitData)
     }
 
     // MARK: - throttle (injected clock)
@@ -107,9 +107,19 @@ final class StateControllerTests: XCTestCase {
         XCTAssertFalse(StateController.shouldThrottle(now: Date(), lastAttempt: nil))
     }
 
+    // MARK: - statuslineError (the banner state)
+
+    func testStatuslineErrorTruthTable() {
+        XCTAssertEqual(StateController.statuslineError(installed: false, hasSnapshot: false), "statusline_setup")
+        // Not set up wins even when an old snapshot is still on disk.
+        XCTAssertEqual(StateController.statuslineError(installed: false, hasSnapshot: true), "statusline_setup")
+        XCTAssertEqual(StateController.statuslineError(installed: true, hasSnapshot: false), "statusline_waiting")
+        XCTAssertNil(StateController.statuslineError(installed: true, hasSnapshot: true))
+    }
+
     // MARK: - init loads settings into payload
-    // StateController is @MainActor (serializes refresh's throttle/token/payload
-    // state across the timer loop, manual button, and popover-open triggers),
+    // StateController is @MainActor (serializes refresh's throttle/payload
+    // state across the timer loop, manual button, and snapshot poll),
     // so any test touching an instance must itself run on the main actor.
 
     @MainActor

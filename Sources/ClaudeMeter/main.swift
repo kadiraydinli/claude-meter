@@ -1,4 +1,11 @@
 import AppKit
+import ClaudeMeterCore
+
+// `ClaudeMeter --statusline`: invoked by Claude Code as its status line
+// command. Records the limits it was handed and exits — no app, no UI.
+if CommandLine.arguments.contains("--statusline") {
+    exit(StatuslineBridge.run(input: FileHandle.standardInput.readDataToEndOfFile()))
+}
 
 // Top-level code is not main-actor isolated in the Swift 5 language mode, but
 // it does run on the main thread — assert that so the AppKit setup below can

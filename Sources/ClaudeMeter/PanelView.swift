@@ -30,6 +30,15 @@ struct PanelView: View {
     @State private var cooldown = 0
     @State private var cooldownTask: Task<Void, Never>?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    /// Why the last launch-at-login change didn't take, shown under the toggle.
+    @State private var launchAtLoginIssue: LaunchAtLoginIssue?
+
+    private enum LaunchAtLoginIssue: Equatable {
+        /// Registered, but the user has to allow it in System Settings.
+        case needsApproval
+        /// macOS refused; the system's own message.
+        case failed(String)
+    }
     /// Custom status-dot tooltip; the system `.help()` tooltip never fires in
     /// a popover of an inactive `.accessory` app.
     @State private var statusTipShown = false
@@ -44,7 +53,7 @@ struct PanelView: View {
             header(payload, t: t)
                 .zIndex(1) // keep the status-dot tooltip bubble above the tiles
             if let error = payload.error {
-                errorBanner(error, payload: payload, t: t)
+                errorBanner(error, t: t)
             }
             if let version = payload.updateAvailable {
                 updateNotice(t.updateFmt(version))
@@ -67,14 +76,15 @@ struct PanelView: View {
 
     private func header(_ payload: AppPayload, t: L10n.Table) -> some View {
         HStack(spacing: 7) {
-            // Status dot: green = last refresh succeeded, yellow = transient
-            // error with stale data still on screen, red = hard error. Same
-            // transient rule as errorBanner.
-            let hasData = payload.session != nil || payload.weekly != nil || !payload.scoped.isEmpty
-            let transient = payload.error == "network" || (payload.error?.hasPrefix("http_") ?? false)
-            let (dotColor, dotTip): (Color, String) = payload.error == nil
-                ? (Palette.green, t.statusOk)
-                : (hasData && transient ? (Palette.yellow, t.statusStale) : (Palette.softRed, t.statusError))
+            // Status dot: green = limits are flowing, red = an error. Status
+            // line set-up / waiting are expected states, not failures: yellow
+            // with their own tip, never red.
+            let (dotColor, dotTip): (Color, String) = switch payload.error {
+            case nil: (Palette.green, t.statusOk)
+            case "statusline_setup": (Palette.yellow, t.statusSetup)
+            case "statusline_waiting": (Palette.yellow, t.statusWaiting)
+            default: (Palette.softRed, t.statusError)
+            }
             // The bubble is drawn by us because system tooltips don't fire
             // for inactive apps. Hover target is the dot only (padded a bit
             // so the 9pt circle is comfortable to hit).
@@ -120,23 +130,33 @@ struct PanelView: View {
 
     // MARK: - Error / update banners
 
-    private func errorBanner(_ code: String, payload: AppPayload, t: L10n.Table) -> some View {
-        // With data on screen, transient errors (429/network) show as a
-        // notice, not a critical failure (same rule as render() in main.js).
-        let hasData = payload.session != nil || payload.weekly != nil || !payload.scoped.isEmpty
-        let transient = code == "network" || code.hasPrefix("http_")
-        let notice = hasData && transient
-        return Text(t.errorText(code))
-            .font(.system(size: 12))
-            .lineSpacing(2)
-            .foregroundStyle(notice ? Palette.yellow : Palette.softRed)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .background(
-                (notice ? Palette.yellow.opacity(0.10) : Palette.red.opacity(0.12)),
-                in: RoundedRectangle(cornerRadius: 8)
-            )
+    private func errorBanner(_ code: String, t: L10n.Table) -> some View {
+        // Status line set-up / waiting are informational (updateNotice's blue),
+        // and set-up carries the button that performs it.
+        let needsSetup = code == "statusline_setup"
+        let info = needsSetup || code == "statusline_waiting"
+        let foreground = info ? Palette.softBlue : Palette.softRed
+        let background = info ? Palette.blue.opacity(0.12) : Palette.red.opacity(0.12)
+        return HStack(alignment: .center, spacing: 10) {
+            Text(t.errorText(code))
+                .font(.system(size: 12))
+                .lineSpacing(2)
+                .foregroundStyle(foreground)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if needsSetup {
+                Button(t.setupBtn) {
+                    Task { await controller.installStatusline() }
+                }
+                .font(.system(size: 12))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .background(background, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func updateNotice(_ text: String) -> some View {
@@ -159,16 +179,15 @@ struct PanelView: View {
     private func limitsTile(_ payload: AppPayload, t: L10n.Table) -> some View {
         tile {
             VStack(alignment: .leading, spacing: 12) {
-                limitRow(name: t.session, utilization: payload.session?.utilization,
-                         resetsAt: payload.session?.resetsAt, t: t)
+                // Some plans have weekly limits but no 5-hour session limit:
+                // once data has arrived without one, the row is dropped. Before
+                // the first snapshot it stays as a placeholder.
+                if payload.session != nil || !payload.hasLimitData {
+                    limitRow(name: t.session, utilization: payload.session?.utilization,
+                             resetsAt: payload.session?.resetsAt, t: t)
+                }
                 limitRow(name: t.weekly, utilization: payload.weekly?.utilization,
                          resetsAt: payload.weekly?.resetsAt, t: t)
-                // Indexed rather than keyed by label: the API is free to
-                // repeat a display name, and a duplicate id would break the list.
-                ForEach(Array(payload.scoped.enumerated()), id: \.offset) { _, scoped in
-                    limitRow(name: t.weeklyScoped(scoped.label), utilization: scoped.utilization,
-                             resetsAt: scoped.resetsAt, t: t)
-                }
             }
         }
     }
@@ -306,23 +325,42 @@ struct PanelView: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                Toggle(isOn: Binding(
-                    get: { launchAtLogin },
-                    set: { setLaunchAtLogin($0) }
-                )) {
-                    Text(t.autostart).font(.system(size: 12))
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: Binding(
+                        get: { launchAtLogin },
+                        set: { setLaunchAtLogin($0) }
+                    )) {
+                        Text(t.autostart).font(.system(size: 12))
+                    }
+                    .toggleStyle(.checkbox)
+                    if let issue = launchAtLoginIssue {
+                        launchAtLoginNote(issue, t: t)
+                    }
                 }
-                .toggleStyle(.checkbox)
+                if payload.statuslineInstalled {
+                    HStack {
+                        Text(t.connection).font(.system(size: 12))
+                        Spacer()
+                        Button(t.removeBtn) {
+                            Task { await controller.uninstallStatusline() }
+                        }
+                        .font(.system(size: 12))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
             }
             .font(.system(size: 12))
         }
     }
 
-    /// Registers/unregisters the app as a login item. Only works when running
-    /// from a real bundle; failures are ignored and the toggle simply reflects
-    /// the service's actual status afterwards.
+    /// Registers/unregisters the app as a login item. macOS ties the
+    /// registration to this copy of the app, so the toggle always reflects
+    /// the service's actual status afterwards, and when the change didn't
+    /// take, the reason is shown instead of the click silently bouncing back.
     @MainActor
     private func setLaunchAtLogin(_ enabled: Bool) {
+        var failure: String?
         do {
             if enabled {
                 try SMAppService.mainApp.register()
@@ -330,9 +368,38 @@ struct PanelView: View {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            // Nothing actionable for the user — fall through to the re-read.
+            failure = error.localizedDescription
         }
-        launchAtLogin = SMAppService.mainApp.status == .enabled
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        if enabled, status == .requiresApproval {
+            launchAtLoginIssue = .needsApproval
+        } else if let failure, launchAtLogin != enabled {
+            launchAtLoginIssue = .failed(failure)
+        } else {
+            launchAtLoginIssue = nil
+        }
+    }
+
+    private func launchAtLoginNote(_ issue: LaunchAtLoginIssue, t: L10n.Table) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let inApplications = Bundle.main.bundlePath.contains("/Applications/")
+            let text: String = switch issue {
+            case .needsApproval: t.autostartApproval
+            case .failed(let message): inApplications ? t.autostartFailed(message) : t.autostartMove
+            }
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(Palette.yellow)
+                .lineSpacing(1)
+                .fixedSize(horizontal: false, vertical: true)
+            if issue == .needsApproval {
+                Button(t.autostartOpenSettings) { SMAppService.openSystemSettingsLoginItems() }
+                    .font(.system(size: 12))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
     }
 
     // MARK: - Footer

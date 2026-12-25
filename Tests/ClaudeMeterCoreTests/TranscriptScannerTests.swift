@@ -40,7 +40,23 @@ final class TranscriptScannerTests: XCTestCase {
         )
 
         let stats = TranscriptScanner.aggregate([e1, e2, old], dayStart: dayStart, dayEnd: dayEnd)
-        XCTAssertEqual(stats["claude-opus-5"]?.input, 10) // counted once
+        XCTAssertEqual(stats["claude-opus-5"]?.usage.input, 10) // counted once
+        // 10 in + 20 out + 5 cache write (5m) + 100 cache read at Opus 5 rates
+        XCTAssertEqual(stats["claude-opus-5"]?.cost ?? 0, (10 * 5 + 20 * 25 + 5 * 6.25 + 100 * 0.5) / 1e6, accuracy: 1e-12)
+    }
+
+    func testParsesCacheTtlSplitSpeedAndGeo() {
+        let line = #"{"type":"assistant","timestamp":"2026-08-05T09:00:00.000Z","requestId":"r","message":{"id":"m","model":"claude-fable-5-2","usage":{"input_tokens":2,"output_tokens":696,"cache_creation_input_tokens":24629,"cache_read_input_tokens":20818,"cache_creation":{"ephemeral_1h_input_tokens":24000,"ephemeral_5m_input_tokens":629},"speed":"fast","inference_geo":"us"}}}"#
+        let e = TranscriptScanner.parseLine(line)
+        XCTAssertEqual(e?.usage.cacheWrite, 24629)
+        XCTAssertEqual(e?.usage.cacheWrite1h, 24000)
+        XCTAssertEqual(e?.fast, true)
+        XCTAssertEqual(e?.usOnly, true)
+        // older transcripts have none of these fields
+        let old = TranscriptScanner.parseLine(Self.line)
+        XCTAssertEqual(old?.usage.cacheWrite1h, 0)
+        XCTAssertEqual(old?.fast, false)
+        XCTAssertEqual(old?.usOnly, false)
     }
 
     // MARK: - scanToday
@@ -79,6 +95,6 @@ final class TranscriptScannerTests: XCTestCase {
             now: now,
             calendar: calendar
         )
-        XCTAssertEqual(stats["claude-opus-5"]?.output, 20)
+        XCTAssertEqual(stats["claude-opus-5"]?.usage.output, 20)
     }
 }

@@ -7,10 +7,24 @@ public struct TranscriptEntry: Equatable {
     public let usage: TokenUsage
     public let timestamp: Date
     public let dedupeKey: String
+    /// Fast mode request (`usage.speed == "fast"`) — premium pricing.
+    public let fast: Bool
+    /// US-only inference (`usage.inference_geo == "us"`) — 1.1x pricing.
+    public let usOnly: Bool
+
+    public init(model: String, usage: TokenUsage, timestamp: Date, dedupeKey: String,
+                fast: Bool = false, usOnly: Bool = false) {
+        self.model = model
+        self.usage = usage
+        self.timestamp = timestamp
+        self.dedupeKey = dedupeKey
+        self.fast = fast
+        self.usOnly = usOnly
+    }
 }
 
 public enum TranscriptScanner {
-    // Two formatters: RFC3339 with or without fractional seconds (mirrors UsageAPI's approach).
+    // Two formatters: RFC3339 with or without fractional seconds.
     private static let fractionalFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -53,28 +67,32 @@ public enum TranscriptScanner {
                 input: tokenField("input_tokens"),
                 output: tokenField("output_tokens"),
                 cacheWrite: tokenField("cache_creation_input_tokens"),
-                cacheRead: tokenField("cache_read_input_tokens")
+                cacheRead: tokenField("cache_read_input_tokens"),
+                cacheWrite1h: ((usage["cache_creation"] as? [String: Any])?["ephemeral_1h_input_tokens"]
+                    as? NSNumber)?.uint64Value ?? 0
             ),
             timestamp: timestamp,
-            dedupeKey: "\(msgId):\(requestId)"
+            dedupeKey: "\(msgId):\(requestId)",
+            fast: (usage["speed"] as? String) == "fast",
+            usOnly: (usage["inference_geo"] as? String) == "us"
         )
     }
 
     /// Dedupes entries by `dedupeKey`, keeps only entries within [dayStart, dayEnd), and sums
-    /// TokenUsage per model.
-    public static func aggregate(_ entries: [TranscriptEntry], dayStart: Date, dayEnd: Date) -> [String: TokenUsage] {
+    /// tokens and per-request cost per model.
+    public static func aggregate(_ entries: [TranscriptEntry], dayStart: Date, dayEnd: Date) -> [String: ModelTotals] {
         var seen = Set<String>()
-        var byModel: [String: TokenUsage] = [:]
+        var byModel: [String: ModelTotals] = [:]
         for entry in entries {
             if entry.timestamp < dayStart || entry.timestamp >= dayEnd { continue }
             guard seen.insert(entry.dedupeKey).inserted else { continue }
 
-            var usage = byModel[entry.model] ?? TokenUsage(input: 0, output: 0, cacheWrite: 0, cacheRead: 0)
-            usage.input += entry.usage.input
-            usage.output += entry.usage.output
-            usage.cacheWrite += entry.usage.cacheWrite
-            usage.cacheRead += entry.usage.cacheRead
-            byModel[entry.model] = usage
+            var totals = byModel[entry.model] ?? ModelTotals()
+            totals.usage += entry.usage
+            totals.cost += CostCalculator.costUSD(
+                model: entry.model, usage: entry.usage, fast: entry.fast, usOnly: entry.usOnly
+            ) ?? 0
+            byModel[entry.model] = totals
         }
         return byModel
     }
@@ -83,7 +101,7 @@ public enum TranscriptScanner {
     /// `calendar`'s time zone). Files whose mtime is before the local day start are skipped
     /// (they can't contain today's lines). Unreadable files/directories and malformed lines are
     /// tolerated silently.
-    public static func scanToday(root: URL, now: Date, calendar: Calendar) -> [String: TokenUsage] {
+    public static func scanToday(root: URL, now: Date, calendar: Calendar) -> [String: ModelTotals] {
         let dayStart = calendar.startOfDay(for: now)
         let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? now
 
