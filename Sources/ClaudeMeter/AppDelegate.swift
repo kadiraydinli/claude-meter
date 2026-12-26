@@ -59,14 +59,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.delegate = self
         popover.contentViewController = hosting
 
-        controller.onPayloadChange = { [weak self] payload in
-            // StateController is @MainActor, so this callback always arrives
-            // on the main actor — assert that instead of hopping (which would
-            // delay the status item update by a run loop turn).
-            MainActor.assumeIsolated { self?.apply(payload) }
-        }
+        controller.onPayloadChange = { [weak self] payload in self?.apply(payload) }
         apply(controller.payload)
         controller.start()
+
+        // Today's stats start over at midnight, not at the next interval tick.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(dayChanged), name: .NSCalendarDayChanged, object: nil
+        )
+    }
+
+    @objc nonisolated private func dayChanged() {
+        Task { @MainActor in await controller.refresh() }
     }
 
     /// The gauge and the title both track the session window's used fraction,

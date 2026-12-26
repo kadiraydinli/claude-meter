@@ -48,6 +48,7 @@ public enum L10n {
             public let statuslineSetup: String
             public let statuslineWaiting: String
             public let statuslineInstallFailed: String
+            public let statuslineMoveApp: String
             public let generic: @Sendable (String) -> String
         }
 
@@ -63,6 +64,7 @@ public enum L10n {
             case "statusline_setup": return errors.statuslineSetup
             case "statusline_waiting": return errors.statuslineWaiting
             case "statusline_install_failed": return errors.statuslineInstallFailed
+            case "statusline_move_app": return errors.statuslineMoveApp
             default: return errors.generic(code)
             }
         }
@@ -132,6 +134,7 @@ public enum L10n {
             statuslineSetup: "Limitler Claude Code'un durum satırından okunur. Tek seferlik kurulum, Claude Code ayarlarına (~/.claude/settings.json) bir satır ekler.",
             statuslineWaiting: "Kurulum tamam. Limitler, Claude Code'da göndereceğiniz bir sonraki mesajdan sonra görünür.",
             statuslineInstallFailed: "Claude Code ayar dosyası (~/.claude/settings.json) güncellenemedi.",
+            statuslineMoveApp: "Önce ClaudeMeter'ı Uygulamalar (Applications) klasörüne taşıyıp oradan açın, sonra tekrar deneyin.",
             generic: { e in "Hata: \(e)" }
         ),
         locale: "tr-TR",
@@ -172,6 +175,7 @@ public enum L10n {
             statuslineSetup: "Limits are read from Claude Code's status line. A one-time setup adds one line to Claude Code's settings (~/.claude/settings.json).",
             statuslineWaiting: "Setup complete. Limits appear after the next message you send in Claude Code.",
             statuslineInstallFailed: "Couldn't update Claude Code's settings file (~/.claude/settings.json).",
+            statuslineMoveApp: "Move ClaudeMeter to the Applications folder and open it from there first, then try again.",
             generic: { e in "Error: \(e)" }
         ),
         locale: "en-US",

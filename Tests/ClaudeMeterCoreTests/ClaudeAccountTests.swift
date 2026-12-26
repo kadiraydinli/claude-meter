@@ -1,9 +1,9 @@
 import XCTest
 @testable import ClaudeMeterCore
 
-final class CredentialsTests: XCTestCase {
+final class ClaudeAccountTests: XCTestCase {
 
-    // MARK: - accountEmail(configURL:)
+    // MARK: - email(configURL:)
 
     func testReadsEmailFromClaudeJSON() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -13,8 +13,8 @@ final class CredentialsTests: XCTestCase {
         let p = dir.appendingPathComponent(".claude.json")
         try #"{"oauthAccount":{"emailAddress":"a@b.c"}}"#.write(to: p, atomically: true, encoding: .utf8)
 
-        XCTAssertEqual(Credentials.accountEmail(configURL: p), "a@b.c")
-        XCTAssertNil(Credentials.accountEmail(configURL: dir.appendingPathComponent("missing.json")))
+        XCTAssertEqual(ClaudeAccount.email(configURL: p), "a@b.c")
+        XCTAssertNil(ClaudeAccount.email(configURL: dir.appendingPathComponent("missing.json")))
     }
 
     func testBadJSONOrShapeIsNil() throws {
@@ -24,8 +24,8 @@ final class CredentialsTests: XCTestCase {
 
         let p = dir.appendingPathComponent(".claude.json")
         try "nope".write(to: p, atomically: true, encoding: .utf8)
-        XCTAssertNil(Credentials.accountEmail(configURL: p))
+        XCTAssertNil(ClaudeAccount.email(configURL: p))
         try #"{"other":1}"#.write(to: p, atomically: true, encoding: .utf8)
-        XCTAssertNil(Credentials.accountEmail(configURL: p))
+        XCTAssertNil(ClaudeAccount.email(configURL: p))
     }
 }

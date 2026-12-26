@@ -1,7 +1,6 @@
 import Foundation
 
-/// Port of claude-meter-tauri/src-tauri/src/settings.rs, backed by UserDefaults
-/// instead of a settings.json file.
+/// The panel's settings, stored in UserDefaults.
 public struct AppSettings: Equatable, Sendable {
     public var refreshSecs: Int
     public var lang: String

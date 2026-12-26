@@ -70,6 +70,12 @@ struct PanelView: View {
         .foregroundStyle(Palette.text)
         .font(.system(size: 13))
         .preferredColorScheme(.dark)
+        // The login item can be switched in System Settings at any time, so
+        // read its status anew whenever the panel opens.
+        .onReceive(NotificationCenter.default.publisher(for: NSPopover.willShowNotification)) { _ in
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            if launchAtLogin { launchAtLoginIssue = nil }
+        }
     }
 
     // MARK: - Header
@@ -131,10 +137,10 @@ struct PanelView: View {
     // MARK: - Error / update banners
 
     private func errorBanner(_ code: String, t: L10n.Table) -> some View {
-        // Status line set-up / waiting are informational (updateNotice's blue),
-        // and set-up carries the button that performs it.
-        let needsSetup = code == "statusline_setup"
-        let info = needsSetup || code == "statusline_waiting"
+        // Status line set-up / waiting are informational (updateNotice's blue).
+        // Set-up carries the button that performs it, a failed set-up one to retry.
+        let info = code == "statusline_setup" || code == "statusline_waiting"
+        let needsSetup = code != "statusline_waiting"
         let foreground = info ? Palette.softBlue : Palette.softRed
         let background = info ? Palette.blue.opacity(0.12) : Palette.red.opacity(0.12)
         return HStack(alignment: .center, spacing: 10) {

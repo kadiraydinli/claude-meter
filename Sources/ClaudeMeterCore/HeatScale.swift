@@ -1,7 +1,7 @@
 import Foundation
 
 // RGBA color structure
-public struct RGBA: Equatable {
+public struct RGBA: Equatable, Sendable {
     public let r, g, b, a: UInt8
 
     public init(r: UInt8, g: UInt8, b: UInt8, a: UInt8) {

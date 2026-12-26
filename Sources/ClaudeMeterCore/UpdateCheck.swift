@@ -1,7 +1,5 @@
 import Foundation
 
-/// Port of claude-meter-tauri/src-tauri/src/update.rs.
-///
 /// Lightweight daily update check against the GitHub Releases API.
 /// Failures (offline, rate limit, private repo) are silently treated as
 /// "no update" — the check must never disturb normal operation.
@@ -30,8 +28,8 @@ public enum UpdateCheck {
     }
 
     /// Fetches the latest release tag (e.g. "v0.2.0"). `nil` on any failure.
-    public static func latestReleaseTag(session: URLSession) async -> String? {
-        var request = URLRequest(url: apiURL())
+    @Sendable public static func latestReleaseTag() async -> String? {
+        var request = URLRequest(url: apiURL(), timeoutInterval: 30)
         // the GitHub API rejects requests without a User-Agent
         request.setValue("ClaudeMeter", forHTTPHeaderField: "User-Agent")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -39,7 +37,7 @@ public enum UpdateCheck {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await URLSession.shared.data(for: request)
         } catch {
             return nil
         }

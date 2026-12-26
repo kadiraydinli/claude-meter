@@ -103,6 +103,11 @@ final class StateControllerTests: XCTestCase {
         XCTAssertFalse(StateController.shouldThrottle(now: base.addingTimeInterval(5), lastAttempt: base))
     }
 
+    func testThrottleDoesNotWaitOutAClockSetBack() {
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertFalse(StateController.shouldThrottle(now: base.addingTimeInterval(-86_400), lastAttempt: base))
+    }
+
     func testThrottleAllowsFirstCallWithNoPriorAttempt() {
         XCTAssertFalse(StateController.shouldThrottle(now: Date(), lastAttempt: nil))
     }
@@ -115,6 +120,9 @@ final class StateControllerTests: XCTestCase {
         XCTAssertEqual(StateController.statuslineError(installed: false, hasSnapshot: true), "statusline_setup")
         XCTAssertEqual(StateController.statuslineError(installed: true, hasSnapshot: false), "statusline_waiting")
         XCTAssertNil(StateController.statuslineError(installed: true, hasSnapshot: true))
+        // A failed set-up stays visible until it is set up after all.
+        XCTAssertEqual(StateController.statuslineError(installed: false, hasSnapshot: true, installFailure: "x"), "x")
+        XCTAssertNil(StateController.statuslineError(installed: true, hasSnapshot: true, installFailure: "x"))
     }
 
     // MARK: - init loads settings into payload
@@ -149,6 +157,7 @@ final class StateControllerTests: XCTestCase {
 
     @MainActor
     func testSetLangClampsPersistsAndNotifies() {
+        SettingsStore.save(AppSettings(refreshSecs: 300, lang: "tr"), defaults: defaults)
         let controller = StateController(defaults: defaults, appVersion: "0.1.0")
         var notified: AppPayload?
         controller.onPayloadChange = { notified = $0 }
@@ -158,5 +167,85 @@ final class StateControllerTests: XCTestCase {
         XCTAssertEqual(controller.payload.lang, "auto")
         XCTAssertEqual(notified?.lang, "auto")
         XCTAssertEqual(SettingsStore.load(defaults: defaults).lang, "auto")
+    }
+
+    // MARK: - refresh
+
+    /// Release check stand-in: hands out `tags` in order, then nil.
+    private actor FakeReleases {
+        private var tags: [String?]
+        private(set) var calls = 0
+        init(_ tags: [String?]) { self.tags = tags }
+        func next() -> String? {
+            calls += 1
+            return tags.isEmpty ? nil : tags.removeFirst()
+        }
+    }
+
+    @MainActor private final class Clock { var now = Date(timeIntervalSince1970: 1_800_000_000) }
+
+    @MainActor
+    private func makeController(_ clock: Clock, releases: @escaping @Sendable () async -> String?) -> StateController {
+        let nowhere = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        return StateController(
+            defaults: defaults, appVersion: "0.2.0", now: { MainActor.assumeIsolated { clock.now } },
+            scanner: TranscriptScanner(root: nowhere), latestReleaseTag: releases
+        )
+    }
+
+    @MainActor
+    func testFailedUpdateCheckIsRetriedWithoutWaitingADay() async {
+        let clock = Clock(), releases = FakeReleases([nil, "v0.3.0"])
+        let controller = makeController(clock) { await releases.next() }
+        await controller.refresh()
+        XCTAssertNil(controller.payload.updateAvailable)
+        clock.now += 20 * 60
+        await controller.refresh()
+        XCTAssertEqual(controller.payload.updateAvailable, "v0.3.0")
+        // succeeded: not asked again until the next day
+        clock.now += 20 * 60
+        await controller.refresh()
+        let calls = await releases.calls
+        XCTAssertEqual(calls, 2)
+    }
+
+    @MainActor
+    func testUpdateNoticeSurvivesALaterFailedCheck() async {
+        let clock = Clock(), releases = FakeReleases(["v0.3.0", nil])
+        let controller = makeController(clock) { await releases.next() }
+        await controller.refresh()
+        clock.now += 25 * 60 * 60
+        await controller.refresh()
+        let calls = await releases.calls
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(controller.payload.updateAvailable, "v0.3.0")
+    }
+
+    @MainActor
+    func testSlowUpdateCheckDoesNotHoldBackTheRest() async {
+        let clock = Clock()
+        let controller = makeController(clock) {
+            try? await Task.sleep(for: .seconds(60)) // cancelled at the end of the test
+            return nil
+        }
+        let published = expectation(description: "payload published while the check is still running")
+        published.assertForOverFulfill = false
+        controller.onPayloadChange = { _ in published.fulfill() }
+        let refresh = Task { await controller.refresh() }
+        await fulfillment(of: [published], timeout: 5)
+        refresh.cancel()
+        await refresh.value
+    }
+
+    @MainActor
+    func testUnchangedPayloadIsNotPublishedAgain() async {
+        let clock = Clock()
+        let controller = makeController(clock) { nil }
+        await controller.refresh()
+        var published = 0
+        controller.onPayloadChange = { _ in published += 1 }
+        clock.now += 60
+        await controller.refresh()
+        XCTAssertEqual(published, 0)
     }
 }
