@@ -1,8 +1,6 @@
 import Foundation
 import Observation
 
-/// Port of claude-meter-tauri/src-tauri/src/state.rs.
-///
 /// One model's token usage + cost for "today", ready for display.
 public struct TodayRow: Equatable, Identifiable {
     public var id: String { model }
@@ -17,11 +15,10 @@ public struct TodayRow: Equatable, Identifiable {
     }
 }
 
-/// The tray/panel's single source of truth (port of state.rs::AppPayload).
-public struct AppPayload {
+/// The menu bar item's and panel's single source of truth.
+public struct AppPayload: Equatable {
     public var session: LimitWindow?
     public var weekly: LimitWindow?
-    public var scoped: [ScopedLimit]
     public var today: [TodayRow]
     public var totalCost: Double
     public var email: String?
@@ -30,11 +27,12 @@ public struct AppPayload {
     public var updateAvailable: String?
     public var refreshSecs: Int
     public var lang: String
+    /// Whether Claude Code's status line is pointed at this app.
+    public var statuslineInstalled: Bool
 
     public init(
         session: LimitWindow? = nil,
         weekly: LimitWindow? = nil,
-        scoped: [ScopedLimit] = [],
         today: [TodayRow] = [],
         totalCost: Double = 0,
         email: String? = nil,
@@ -42,11 +40,11 @@ public struct AppPayload {
         error: String? = nil,
         updateAvailable: String? = nil,
         refreshSecs: Int,
-        lang: String
+        lang: String,
+        statuslineInstalled: Bool = false
     ) {
         self.session = session
         self.weekly = weekly
-        self.scoped = scoped
         self.today = today
         self.totalCost = totalCost
         self.email = email
@@ -55,170 +53,228 @@ public struct AppPayload {
         self.updateAvailable = updateAvailable
         self.refreshSecs = refreshSecs
         self.lang = lang
+        self.statuslineInstalled = statuslineInstalled
     }
 }
 
-/// Orchestrates refresh (usage fetch + local transcript scan + update check)
-/// and exposes the resulting `AppPayload` for the AppKit tray/panel to render.
+extension AppPayload {
+    /// The limit the menu bar gauge tracks: the 5-hour session when the plan
+    /// has one, otherwise the weekly all-models limit. `nil` until any limit
+    /// is known.
+    public var primaryWindow: LimitWindow? { session ?? weekly }
+
+    public var hasLimitData: Bool { session != nil || weekly != nil }
+}
+
+/// Keeps `AppPayload` current and tells the menu bar item when it changes.
 ///
-/// Pinned to `@MainActor`: `refresh()` is invoked from independent `Task {}`
-/// blocks by the timer loop, the manual refresh button, and popover-open —
-/// without a shared actor, those bodies would run concurrently on the global
-/// executor and the throttle's check-and-set (plus the token cache and
-/// payload merge) would race. `@MainActor` serializes all of it for free.
-/// Blocking work (Keychain/Process, transcript file scan) still runs off the
-/// main actor via `Task.detached`, so the main actor is never blocked.
+/// Three independent sources feed it, each published as soon as it is ready
+/// so that a slow one never holds up the others:
+/// - limits: the snapshot Claude Code's status line writes
+///   (`StatuslineBridge`), polled every few seconds;
+/// - today's tokens and cost: the local transcript scan, on the refresh interval;
+/// - the daily release check, the app's only network request.
+///
+/// `@MainActor` serializes all state changes; file reads and the transcript
+/// scan run off the main actor.
 @Observable
 @MainActor
 public final class StateController {
     public private(set) var payload: AppPayload
 
-    /// Fired after every payload mutation batch — the AppKit tray hook.
+    /// Fired whenever the payload actually changed — the menu bar hook.
     public var onPayloadChange: ((AppPayload) -> Void)?
 
-    /// Minimum spacing between two refresh attempts, whatever triggered them
-    /// (timer, manual button, popover open) — collapses bursts into one call.
-    /// `nonisolated`: an immutable constant, safe to read from `shouldThrottle`'s
-    /// nonisolated context (and from tests) without hopping to the main actor.
+    /// Minimum spacing between two periodic refreshes (timer, wake, midnight)
+    /// — collapses bursts into one.
     nonisolated static let minRefreshSpacingSecs: TimeInterval = 3
-    /// The release check runs at most once per this many seconds (one day).
+    /// The release check runs once per day...
     nonisolated static let updateCheckSpacingSecs: TimeInterval = 24 * 60 * 60
+    /// ...but after a failure (typically: launched at login before the network
+    /// was up) it is retried this soon.
+    nonisolated static let updateRetrySpacingSecs: TimeInterval = 15 * 60
+    /// How often the (tiny, local) status line snapshot is re-read, so the
+    /// gauge follows Claude Code within seconds.
+    nonisolated static let snapshotPollSecs = 10
 
     private let defaults: UserDefaults
     private let appVersion: String
-    private let session: URLSession
     /// Injectable clock — real `Date.init` in production, fixed dates in tests.
     private let now: () -> Date
+    private let scanner: TranscriptScanner
+    private let latestReleaseTag: @Sendable () async -> String?
 
-    /// OAuth access token, cached in memory only (never persisted/logged).
-    private var token: String?
     private var lastAttempt: Date?
-    private var lastUpdateCheck: Date?
+    private var nextUpdateCheck = Date.distantPast
+    /// Why the last set-up attempt failed; shown until the next attempt.
+    private var installFailure: String?
     private var timerTask: Task<Void, Never>?
+    private var snapshotTask: Task<Void, Never>?
+    /// This executable — what the status line command has to point at.
+    private let binaryPath: String
 
     public convenience init(defaults: UserDefaults = .standard, appVersion: String) {
         self.init(defaults: defaults, appVersion: appVersion, now: Date.init)
     }
 
-    /// Designated initializer with an injectable clock, for throttle testing.
-    init(defaults: UserDefaults, appVersion: String, now: @escaping () -> Date) {
+    /// Designated initializer with injectable clock and sources, for tests.
+    init(
+        defaults: UserDefaults,
+        appVersion: String,
+        now: @escaping () -> Date,
+        scanner: TranscriptScanner = TranscriptScanner(),
+        latestReleaseTag: @escaping @Sendable () async -> String? = UpdateCheck.latestReleaseTag
+    ) {
         let settings = SettingsStore.load(defaults: defaults)
         self.defaults = defaults
         self.appVersion = appVersion
         self.now = now
-
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 30
-        self.session = URLSession(configuration: config)
-
+        self.scanner = scanner
+        self.latestReleaseTag = latestReleaseTag
+        self.binaryPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
         self.payload = AppPayload(refreshSecs: settings.refreshSecs, lang: settings.lang)
     }
 
-    /// Kicks an initial refresh, then loops sleeping for `payload.refreshSecs`
-    /// (re-read on each iteration, so a settings change takes effect on the
-    /// next tick without restarting the loop).
+    /// Applies `change` to the payload and notifies, unless it was a no-op —
+    /// so observers only redraw when there is something new to show.
+    private func update(_ change: (inout AppPayload) -> Void) {
+        var next = payload
+        change(&next)
+        guard next != payload else { return }
+        payload = next
+        onPayloadChange?(next)
+    }
+
+    /// Starts the two loops: the snapshot poll and the refresh interval.
     public func start() {
+        // `self` is only held while working, not while sleeping, so the loops
+        // end when the controller goes away.
+        snapshotTask?.cancel()
+        snapshotTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshLimits()
+                try? await Task.sleep(for: .seconds(StateController.snapshotPollSecs), tolerance: .seconds(2))
+                if self == nil { return }
+            }
+        }
+        restartRefreshTimer(refreshNow: true)
+    }
+
+    private func restartRefreshTimer(refreshNow: Bool) {
         timerTask?.cancel()
         timerTask = Task { [weak self] in
-            await self?.refresh()
-            while !Task.isCancelled {
-                // Re-checked (not captured strongly) each iteration, so the
-                // loop lets `self` deallocate instead of being kept alive by
-                // this task for as long as it keeps sleeping/looping.
-                guard let secs = self?.payload.refreshSecs else { return }
-                try? await Task.sleep(nanoseconds: UInt64(max(secs, 1)) * 1_000_000_000)
+            if refreshNow { await self?.refresh() }
+            while let secs = self?.payload.refreshSecs {
+                try? await Task.sleep(for: .seconds(secs), tolerance: .seconds(5))
                 if Task.isCancelled { return }
                 await self?.refresh()
             }
         }
     }
 
-    /// Performs one refresh cycle: throttled, token-cached, 401-retry-once,
-    /// stale-on-error merge, always-recomputed local stats, gated update check.
-    public func refresh() async {
-        let attemptTime = now()
-        if StateController.shouldThrottle(now: attemptTime, lastAttempt: lastAttempt) {
-            return
-        }
-        lastAttempt = attemptTime
+    // MARK: - Limits
 
-        // 1. token (memory-first; keychain/file only when missing, off main thread)
-        if token == nil {
-            token = await Task.detached { Credentials.accessToken() }.value
-        }
-
-        var error: String?
-        var usage: UsageSnapshot?
-
-        if let t = token {
-            switch await UsageAPI.fetch(token: t, session: session) {
-            case .success(let u):
-                usage = u
-            case .failure(.unauthorized):
-                // token may have rotated under us → re-read once, retry only if changed
-                let fresh = await Task.detached { Credentials.accessToken() }.value
-                token = fresh
-                if let f = fresh, f != t {
-                    switch await UsageAPI.fetch(token: f, session: session) {
-                    case .success(let u): usage = u
-                    case .failure: error = "unauthorized"
-                    }
-                } else {
-                    error = "unauthorized"
-                }
-            case .failure(let e):
-                error = StateController.mapError(e)
-            }
-        } else {
-            error = "token_missing"
-        }
-
-        // 2. local stats always run (independent of network), off main thread
-        let (rows, total) = await Task.detached { [now] () -> ([TodayRow], Double) in
-            guard let root = TranscriptScanner.defaultProjectsDir() else { return ([], 0) }
-            let byModel = TranscriptScanner.scanToday(root: root, now: now(), calendar: .current)
-            return StateController.todayRows(from: byModel)
+    private func refreshLimits() async {
+        let binaryPath = self.binaryPath
+        let (installed, snapshot) = await Task.detached {
+            (StatuslineInstaller.isInstalled(binaryPath: binaryPath), StatuslineBridge.load())
         }.value
-        let email = await Task.detached { Credentials.accountEmail() }.value
-
-        // 3. daily release check (silent on failure; gated to once per 24h)
-        let checkTime = now()
-        let updateCheckDue: Bool
-        if let last = lastUpdateCheck, checkTime.timeIntervalSince(last) < StateController.updateCheckSpacingSecs {
-            updateCheckDue = false
-        } else {
-            lastUpdateCheck = checkTime
-            updateCheckDue = true
+        let limits = snapshot.map { StatuslineBridge.limits(from: $0, now: now()) }
+        update {
+            $0.statuslineInstalled = installed
+            $0.session = limits?.session
+            $0.weekly = limits?.weekly
+            $0.updatedAt = snapshot.map { Date(timeIntervalSince1970: $0.capturedAt) }
+            $0.error = StateController.statuslineError(
+                installed: installed, hasSnapshot: snapshot != nil, installFailure: installFailure
+            )
         }
-        let latestTag = updateCheckDue ? await UpdateCheck.latestReleaseTag(session: session) : nil
-
-        // 4. merge into payload (stale-on-error: usage fields only overwritten on success)
-        if let u = usage {
-            payload.session = u.session
-            payload.weekly = u.weekly
-            payload.scoped = u.scoped
-            payload.updatedAt = now()
-        }
-        if updateCheckDue {
-            payload.updateAvailable = latestTag.flatMap { tag in
-                UpdateCheck.isNewer(remote: tag, current: appVersion) ? tag : nil
-            }
-        }
-        payload.today = rows
-        payload.totalCost = total
-        payload.email = email
-        payload.error = error
-
-        onPayloadChange?(payload)
     }
+
+    /// The banner state: set-up needed (or just failed), or set up but Claude
+    /// Code hasn't reported anything yet. Data already on disk is shown either way.
+    nonisolated static func statuslineError(installed: Bool, hasSnapshot: Bool, installFailure: String? = nil) -> String? {
+        if !installed { return installFailure ?? "statusline_setup" }
+        return hasSnapshot ? nil : "statusline_waiting"
+    }
+
+    /// Points Claude Code's status line at this app (panel "Set up" button).
+    public func installStatusline() async {
+        let binaryPath = self.binaryPath
+        let failure = await Task.detached { () -> String? in
+            do {
+                try StatuslineInstaller.install(binaryPath: binaryPath)
+                return nil
+            } catch StatuslineInstaller.InstallError.temporaryLocation {
+                return "statusline_move_app"
+            } catch {
+                return "statusline_install_failed"
+            }
+        }.value
+        installFailure = failure
+        await refreshLimits()
+    }
+
+    public func uninstallStatusline() async {
+        let binaryPath = self.binaryPath
+        await Task.detached { try? StatuslineInstaller.uninstall(binaryPath: binaryPath) }.value
+        await refreshLimits()
+    }
+
+    // MARK: - Refresh
+
+    /// Re-reads everything local, right away: limits and today's stats. For
+    /// when the user asks (button, opening the panel), so never throttled and
+    /// never waiting for the network.
+    public func refreshNow() async {
+        async let limits: Void = refreshLimits()
+        async let stats: Void = refreshToday()
+        _ = await (limits, stats)
+    }
+
+    /// The periodic refresh: everything local and, when due, the release check.
+    public func refresh() async {
+        let attempt = now()
+        if StateController.shouldThrottle(now: attempt, lastAttempt: lastAttempt) { return }
+        lastAttempt = attempt
+
+        async let local: Void = refreshNow()
+        async let release: Void = checkForUpdate()
+        _ = await (local, release)
+    }
+
+    private func refreshToday() async {
+        let byModel = await scanner.scanToday(now: now(), calendar: .current)
+        let email = await Task.detached { ClaudeAccount.email() }.value
+        let (rows, total) = StateController.todayRows(from: byModel)
+        update {
+            $0.today = rows
+            $0.totalCost = total
+            $0.email = email
+        }
+    }
+
+    /// Silent on failure: a notice already on screen stays, and the check is
+    /// retried sooner than the next day.
+    private func checkForUpdate() async {
+        let started = now()
+        guard started >= nextUpdateCheck else { return }
+        nextUpdateCheck = started.addingTimeInterval(StateController.updateRetrySpacingSecs)
+        guard let tag = await latestReleaseTag() else { return }
+        nextUpdateCheck = started.addingTimeInterval(StateController.updateCheckSpacingSecs)
+        update { $0.updateAvailable = UpdateCheck.isNewer(remote: tag, current: appVersion) ? tag : nil }
+    }
+
+    // MARK: - Settings
 
     public func setRefreshSecs(_ s: Int) {
         let clamped = SettingsStore.clampSecs(s)
         var settings = SettingsStore.load(defaults: defaults)
         settings.refreshSecs = clamped
         SettingsStore.save(settings, defaults: defaults)
-        payload.refreshSecs = clamped
-        onPayloadChange?(payload)
+        update { $0.refreshSecs = clamped }
+        // Take effect now rather than after the current (longer) wait.
+        if timerTask != nil { restartRefreshTimer(refreshNow: false) }
     }
 
     public func setLang(_ l: String) {
@@ -226,47 +282,25 @@ public final class StateController {
         var settings = SettingsStore.load(defaults: defaults)
         settings.lang = clamped
         SettingsStore.save(settings, defaults: defaults)
-        payload.lang = clamped
-        onPayloadChange?(payload)
+        update { $0.lang = clamped }
     }
 
     // MARK: - Pure helpers (unit-tested directly)
 
-    /// Maps a `FetchError` to the exact error string the panel expects.
-    ///
-    /// `nonisolated`: this is a pure function of its argument, with no access
-    /// to actor-isolated state, so it can be called from any context
-    /// (including synchronously from tests) without hopping to the main actor.
-    public nonisolated static func mapError(_ e: FetchError) -> String {
-        switch e {
-        case .unauthorized:
-            return "unauthorized"
-        case .http(let code):
-            return "http_\(code)"
-        case .network:
-            return "network"
-        case .parse:
-            return "parse"
-        }
-    }
-
-    /// Builds display rows from a per-model token usage map: drops zero-usage
-    /// models (e.g. Claude Code's synthetic rows), sorts by cost descending,
-    /// and returns the total cost across all models (including any dropped
-    /// zero-usage ones, which contribute 0 regardless).
+    /// Builds display rows from per-model totals: drops zero-usage models
+    /// (e.g. Claude Code's synthetic rows), sorts by cost descending, and
+    /// returns the total cost across all models.
     ///
     /// `nonisolated` — pure function, no actor-isolated state involved.
-    public nonisolated static func todayRows(from byModel: [String: TokenUsage]) -> ([TodayRow], Double) {
+    public nonisolated static func todayRows(from byModel: [String: ModelTotals]) -> ([TodayRow], Double) {
         let rows = byModel
-            .filter { $0.value.input + $0.value.output + $0.value.cacheWrite + $0.value.cacheRead > 0 }
-            .map { model, usage -> TodayRow in
-                let tokens = usage.input + usage.output + usage.cacheWrite + usage.cacheRead
-                let cost = CostCalculator.costUSD(model: model, usage: usage) ?? 0
-                return TodayRow(model: model, tokens: tokens, cost: cost)
+            .filter { $0.value.usage.totalTokens > 0 }
+            .map { model, totals in
+                TodayRow(model: model, tokens: totals.usage.totalTokens, cost: totals.cost)
             }
-            .sorted { $0.cost > $1.cost }
-        let total = CostCalculator.totalCost(byModel: byModel)
-        return (rows, total)
+            // Model name breaks cost ties so the row order is stable.
+            .sorted { ($0.cost, $1.model) > ($1.cost, $0.model) }
+        return (rows, rows.reduce(0) { $0 + $1.cost })
     }
 
     /// True when a refresh attempt at `now` must be suppressed because the
@@ -277,6 +311,7 @@ public final class StateController {
     /// tests can call it directly without being on the main actor.
     nonisolated static func shouldThrottle(now: Date, lastAttempt: Date?) -> Bool {
         guard let lastAttempt else { return false }
-        return now.timeIntervalSince(lastAttempt) < minRefreshSpacingSecs
+        // A negative interval means the clock was set back; don't wait it out.
+        return (0..<minRefreshSpacingSecs).contains(now.timeIntervalSince(lastAttempt))
     }
 }

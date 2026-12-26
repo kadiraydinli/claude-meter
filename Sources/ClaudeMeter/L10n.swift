@@ -10,7 +10,6 @@ public enum L10n {
     public struct Table: Sendable {
         public let session: String
         public let weekly: String
-        public let weeklyScoped: @Sendable (String) -> String
         public let today: String
         public let noUsage: String
         public let refresh: String
@@ -19,7 +18,13 @@ public enum L10n {
         public let lang: String
         public let langAuto: String
         public let autostart: String
+        public let autostartApproval: String
+        public let autostartOpenSettings: String
+        public let autostartMove: String
+        public let autostartFailed: @Sendable (String) -> String
         public let refreshBtn: String
+        public let refreshing: String
+        public let refreshed: String
         public let quitBtn: String
         public let updated: @Sendable (String) -> String
         public let resetting: String
@@ -33,16 +38,19 @@ public enum L10n {
         /// Tooltips for the header status dot (native-only addition — the
         /// Tauri panel colored this dot by the most-used limit instead).
         public let statusOk: String
-        public let statusStale: String
         public let statusError: String
+        public let statusSetup: String
+        public let statusWaiting: String
+        /// Status line connection (the limit source).
+        public let setupBtn: String
+        public let connection: String
+        public let removeBtn: String
 
         public struct Errors: Sendable {
-            public let tokenMissing: String
-            public let unauthorized: String
-            public let network: String
-            public let parse: String
-            public let http429: String
-            public let http: @Sendable (String) -> String
+            public let statuslineSetup: String
+            public let statuslineWaiting: String
+            public let statuslineInstallFailed: String
+            public let statuslineMoveApp: String
             public let generic: @Sendable (String) -> String
         }
 
@@ -52,20 +60,14 @@ public enum L10n {
             intervals[secs] ?? String(secs)
         }
 
-        /// Mirrors `errorText()` in main.js: exact key first, then the generic
-        /// `http_NNN` shape, then the catch-all.
+        /// Banner text for an error code: known keys first, then the catch-all.
         public func errorText(_ code: String) -> String {
             switch code {
-            case "token_missing": return errors.tokenMissing
-            case "unauthorized": return errors.unauthorized
-            case "network": return errors.network
-            case "parse": return errors.parse
-            case "http_429": return errors.http429
-            default:
-                if code.hasPrefix("http_") {
-                    return errors.http(String(code.dropFirst("http_".count)))
-                }
-                return errors.generic(code)
+            case "statusline_setup": return errors.statuslineSetup
+            case "statusline_waiting": return errors.statuslineWaiting
+            case "statusline_install_failed": return errors.statuslineInstallFailed
+            case "statusline_move_app": return errors.statuslineMoveApp
+            default: return errors.generic(code)
             }
         }
 
@@ -109,7 +111,6 @@ public enum L10n {
     public static let tr = Table(
         session: "Oturum · 5 saat",
         weekly: "Haftalık · tüm modeller",
-        weeklyScoped: { label in "Haftalık · \(label)" },
         today: "Bugün",
         noUsage: "Bugün kullanım yok",
         refresh: "Yenileme",
@@ -118,9 +119,15 @@ public enum L10n {
         lang: "Dil",
         langAuto: "Otomatik",
         autostart: "Başlangıçta çalıştır",
+        autostartApproval: "macOS izin bekliyor: Sistem Ayarları › Genel › Giriş Öğeleri'nde ClaudeMeter'ı açın.",
+        autostartOpenSettings: "Giriş Öğeleri'ni aç",
+        autostartMove: "Açılamadı. Uygulamayı Uygulamalar (Applications) klasörüne taşıyıp oradan açtıktan sonra tekrar deneyin.",
+        autostartFailed: { e in "Açılamadı: \(e)" },
         refreshBtn: "Yenile",
+        refreshing: "Yenileniyor…",
+        refreshed: "✓ Güncel",
         quitBtn: "Çıkış",
-        updated: { t in "Güncellendi \(t)" },
+        updated: { t in "Son limit verisi \(t)" },
         resetting: "sıfırlanıyor…",
         resetsIn: { t in "\(t) sonra sıfırlanır" },
         day: "gün",
@@ -128,24 +135,25 @@ public enum L10n {
         min: "dk",
         intervals: [60: "1 dk", 120: "2 dk", 300: "5 dk", 600: "10 dk"],
         errors: Table.Errors(
-            tokenMissing: "Kimlik bilgisi bulunamadı. Claude Code'a giriş yapılmış mı?",
-            unauthorized: "Oturum doğrulanamadı. Claude Code'u açıp tekrar deneyin.",
-            network: "Ağa ulaşılamıyor — son bilinen veriler gösteriliyor.",
-            parse: "API yanıtı çözümlenemedi.",
-            http429: "Sunucu şu an yoğun (429) — bir sonraki yenilemede otomatik denenecek.",
-            http: { code in "API hatası (\(code)) — bir sonraki yenilemede tekrar denenecek." },
+            statuslineSetup: "Limitler Claude Code'un durum satırından okunur. Tek seferlik kurulum, Claude Code ayarlarına (~/.claude/settings.json) bir satır ekler.",
+            statuslineWaiting: "Kurulum tamam. Limitler, Claude Code'da göndereceğiniz bir sonraki mesajdan sonra görünür.",
+            statuslineInstallFailed: "Claude Code ayar dosyası (~/.claude/settings.json) güncellenemedi.",
+            statuslineMoveApp: "Önce ClaudeMeter'ı Uygulamalar (Applications) klasörüne taşıyıp oradan açın, sonra tekrar deneyin.",
             generic: { e in "Hata: \(e)" }
         ),
         locale: "tr-TR",
         statusOk: "Bağlantı sağlıklı, veriler güncel",
-        statusStale: "Geçici sorun — son başarılı veriler gösteriliyor",
-        statusError: "Bağlantı hatası"
+        statusError: "Bir sorun var",
+        statusSetup: "Kurulum gerekiyor",
+        statusWaiting: "Claude Code'dan veri bekleniyor",
+        setupBtn: "Kur",
+        connection: "Claude Code bağlantısı",
+        removeBtn: "Kaldır"
     )
 
     public static let en = Table(
         session: "Session · 5 hours",
         weekly: "Weekly · all models",
-        weeklyScoped: { label in "Weekly · \(label)" },
         today: "Today",
         noUsage: "No usage today",
         refresh: "Refresh",
@@ -154,9 +162,15 @@ public enum L10n {
         lang: "Language",
         langAuto: "Auto",
         autostart: "Launch at login",
+        autostartApproval: "macOS is waiting for approval: turn on ClaudeMeter in System Settings › General › Login Items.",
+        autostartOpenSettings: "Open Login Items",
+        autostartMove: "Couldn't enable. Move the app to the Applications folder, open it from there, then try again.",
+        autostartFailed: { e in "Couldn't enable: \(e)" },
         refreshBtn: "Refresh",
+        refreshing: "Refreshing…",
+        refreshed: "✓ Up to date",
         quitBtn: "Quit",
-        updated: { t in "Updated \(t)" },
+        updated: { t in "Last limit data \(t)" },
         resetting: "resetting…",
         resetsIn: { t in "resets in \(t)" },
         day: "d",
@@ -164,18 +178,20 @@ public enum L10n {
         min: "m",
         intervals: [60: "1 min", 120: "2 min", 300: "5 min", 600: "10 min"],
         errors: Table.Errors(
-            tokenMissing: "No credentials found. Are you signed in to Claude Code?",
-            unauthorized: "Couldn't verify the session. Open Claude Code and try again.",
-            network: "Network unreachable — showing last known data.",
-            parse: "Couldn't parse the API response.",
-            http429: "Server is busy (429) — will retry on the next refresh.",
-            http: { code in "API error (\(code)) — will retry on the next refresh." },
+            statuslineSetup: "Limits are read from Claude Code's status line. A one-time setup adds one line to Claude Code's settings (~/.claude/settings.json).",
+            statuslineWaiting: "Setup complete. Limits appear after the next message you send in Claude Code.",
+            statuslineInstallFailed: "Couldn't update Claude Code's settings file (~/.claude/settings.json).",
+            statuslineMoveApp: "Move ClaudeMeter to the Applications folder and open it from there first, then try again.",
             generic: { e in "Error: \(e)" }
         ),
         locale: "en-US",
         statusOk: "Connection healthy, data up to date",
-        statusStale: "Temporary issue — showing last good data",
-        statusError: "Connection error"
+        statusError: "Something went wrong",
+        statusSetup: "Setup needed",
+        statusWaiting: "Waiting for data from Claude Code",
+        setupBtn: "Set up",
+        connection: "Claude Code connection",
+        removeBtn: "Remove"
     )
 
     /// `resolveLang()` from main.js: explicit "tr"/"en" win, anything else

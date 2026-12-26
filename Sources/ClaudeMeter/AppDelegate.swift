@@ -6,7 +6,7 @@ import SwiftUI
 /// where there is no Info.plist).
 enum AppInfo {
     static let version: String =
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
 
     static let repoURL = URL(string: "https://github.com/kadiraydinli/claude-meter")!
 }
@@ -59,21 +59,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.delegate = self
         popover.contentViewController = hosting
 
-        controller.onPayloadChange = { [weak self] payload in
-            // StateController is @MainActor, so this callback always arrives
-            // on the main actor — assert that instead of hopping (which would
-            // delay the status item update by a run loop turn).
-            MainActor.assumeIsolated { self?.apply(payload) }
-        }
+        controller.onPayloadChange = { [weak self] payload in self?.apply(payload) }
         apply(controller.payload)
         controller.start()
+
+        // Today's stats start over at midnight, not at the next interval tick.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(dayChanged), name: .NSCalendarDayChanged, object: nil
+        )
     }
 
-    /// Mirrors `update_tray()` in tray.rs: the gauge and the title both track
-    /// the **session** window's used fraction.
+    @objc nonisolated private func dayChanged() {
+        Task { @MainActor in await controller.refresh() }
+    }
+
+    /// The gauge and the title both track the session window's used fraction,
+    /// or the weekly limit on plans without a session limit
+    /// (`AppPayload.primaryWindow`).
     private func apply(_ payload: AppPayload) {
         guard let button = statusItem.button else { return }
-        let used = payload.session.map { max(0, min(100, $0.utilization)) / 100 }
+        let used = payload.primaryWindow.map { max(0, min(100, $0.utilization)) / 100 }
         button.image = GaugeIcon.image(usedFraction: used)
         // Leading space keeps the title off the gauge (imagePosition .imageLeft).
         button.title = used.map { " \(Int(($0 * 100).rounded()))%" } ?? " –"
@@ -92,9 +97,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // build debounces the identical race by 300 ms).
         if Date().timeIntervalSince(lastClosedAt) < Self.closeDebounce { return }
 
-        // Opening the panel deliberately does NOT trigger a refresh: frequent
-        // peeks were tripping the API's 429 rate limit. Data flows from the
-        // interval timer and the manual refresh button only.
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         // Global monitors only see events delivered to OTHER apps, so clicks
         // inside the popover never land here — any hit means "outside".

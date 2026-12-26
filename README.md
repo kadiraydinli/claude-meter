@@ -3,7 +3,7 @@
   <h1>ClaudeMeter</h1>
   <p>A tiny <strong>native macOS menu bar app</strong> that shows your
   <strong>Claude Code usage at a glance</strong> — session limit, weekly
-  limits, and today's estimated token cost — without opening Claude Code and
+  limit, and today's estimated token cost — without opening Claude Code and
   typing <code>/usage</code>.</p>
   <p>Fully native: Swift + AppKit/SwiftUI, built with SwiftPM, zero external
   dependencies and no telemetry.</p>
@@ -13,7 +13,8 @@
 
 **In the menu bar:** a small gauge that fills as you use your 5-hour session
 quota, tinted along a heat scale (green → yellow → orange → red), with the
-used percentage next to it.
+used percentage next to it. On plans that have weekly limits but no 5-hour
+session limit, the gauge tracks the weekly all-models limit instead.
 
 <p align="center">
   <img src="docs/assets/panel.png" width="340" alt="ClaudeMeter panel showing session and weekly limits, today's per-model cost, and settings">
@@ -22,17 +23,22 @@ used percentage next to it.
 **In the panel (click the gauge):**
 
 - **Session · 5 hours** — used %, progress bar, and a "resets in 2h 14m" countdown
-- **Weekly · all models** — plus a separate bar for every model-scoped weekly limit
-  the API reports (e.g. **Fable**), exactly like Claude's own usage screen
+  (hidden on plans without a 5-hour session limit)
+- **Weekly · all models** — used %, progress bar, and reset countdown
 - **Today** — per-model token totals and estimated cost, computed locally from your
   `~/.claude/projects/**/*.jsonl` transcripts
-- A **status dot** in the header shows connection health: green = data fresh,
+- A **status dot** in the header shows data health: green = data fresh,
   yellow = temporary issue (last good data stays on screen), red = error.
   Hover it for details.
 - Settings: refresh interval (1 – 10 min), language (auto / Türkçe / English),
-  launch at login
+  launch at login, status line setup
 
 The panel language follows your system locale by default and can be switched manually.
+
+The limits come from Claude Code's documented
+[status line](https://code.claude.com/docs/en/statusline) data — no
+credentials are read and no request is made to Anthropic. This needs a
+one-time [setup](#setup).
 
 ## Install
 
@@ -56,6 +62,30 @@ xattr -cr /Applications/ClaudeMeter.app
 Building from source on your own machine (below) triggers no such warning,
 since there is no quarantine flag to clear.
 
+## Setup
+
+Claude Code passes a `rate_limits` object (the 5-hour and 7-day windows, each
+with a used percentage and a reset time) to whatever command is configured as
+its status line. ClaudeMeter registers itself as that command, so the limits
+reach the app without any sign-in.
+
+Until this is done, the panel shows a **Set up** button. Clicking it adds a
+`statusLine` entry to `~/.claude/settings.json` that runs
+`ClaudeMeter --statusline`; a backup of the previous file is kept in
+`~/Library/Application Support/ClaudeMeter/`.
+
+- **Already have a status line?** It keeps working: ClaudeMeter runs it and
+  shows its output unchanged.
+- **No status line yet?** Claude Code shows a compact line such as
+  `5h 12% · 7d 82%`.
+- **Changed your mind?** Remove it from the panel's settings; your previous
+  status line is restored.
+- **Moved the app?** Run the setup again — the command points at the app's
+  path. For the same reason, setup is refused while the app runs straight
+  from the disk image; move it to the Applications folder first.
+
+The numbers appear after Claude Code's next response.
+
 ## Build from source
 
 Requires Xcode / Swift toolchain (macOS 14+, Apple Silicon).
@@ -73,37 +103,64 @@ assembles `dist/ClaudeMeter.app`, ad-hoc code-signs it, and wraps it in a
 
 | Piece | Source | Notes |
 |---|---|---|
-| Limit percentages | Anthropic's OAuth usage endpoint (`api.anthropic.com`) | The same source Claude Code's `/usage` screen uses |
-| Credentials | macOS Keychain (`security` CLI), falling back to `~/.claude/.credentials.json` | Read once at startup, re-read only on 401 |
-| Today's tokens/cost | Local JSONL transcript scan with message de-duplication | Cost is an estimate from a built-in price table |
+| Limit percentages | Claude Code's [status line](https://code.claude.com/docs/en/statusline) data: `ClaudeMeter --statusline` receives `rate_limits` and writes it to `~/Library/Application Support/ClaudeMeter/usage.json` | Documented by Anthropic. Local file only — no credentials, no network |
+| Today's tokens/cost | Local JSONL transcript scan with message de-duplication. The first scan after launch streams today's files; later ones only read newly appended lines | Cost is an estimate from a built-in price table: per model version, 5-minute vs 1-hour cache writes, fast mode, priced per request |
+
+### Limitations
+
+- Data updates only **while Claude Code is running**, and only after its first
+  response in a session. Otherwise the last known values stay on screen; a
+  window whose reset time has passed shows 0%.
+- **Per-model weekly limits** are not available: the documented status line
+  data only carries the 5-hour and 7-day windows.
+- According to Claude Code's docs, this data is present for claude.ai **Pro,
+  Max and Ultra** subscribers.
 
 ## Security & privacy
 
-The OAuth token lives **only in memory** — never written to disk, never
-logged, and sent to nothing but `api.anthropic.com` over HTTPS. Once a day
-the app also asks `api.github.com` for the latest release tag (version
-metadata only, no credentials attached) to show an update notice. Those are
-the app's only two network destinations. There is no analytics or telemetry
-of any kind.
+No credentials are read — no Keychain access, no OAuth token — and no
+request is made to Anthropic. The only network destination is
+`api.github.com`, which the app asks once a day for the latest release tag
+(version metadata only, no credentials attached) to show an update notice.
+
+Local files the app reads:
+
+- Claude Code's transcripts under `~/.claude/projects` — today's tokens and
+  cost
+- `~/.claude.json` — the account email shown in the panel header
+- `~/Library/Application Support/ClaudeMeter/usage.json` — its own file,
+  filled in by the status line command
+
+It writes only to its own data folder and its preferences.
+`~/.claude/settings.json` is modified only when you click **Set up** or
+**Remove** for the status line. There is no analytics or telemetry of any
+kind.
 
 ## Requirements
 
-- **Claude Code installed and signed in** on the same machine (the app reads
-  its credentials; it never asks for your password).
+- **Claude Code installed** on the same machine, with the one-time
+  [setup](#setup) done. The app never asks for your password.
+- A claude.ai subscription whose limits Claude Code reports (Pro, Max or
+  Ultra, per the docs).
 - macOS 14 (Sonoma) or later, Apple Silicon.
-
-On first launch macOS will ask for permission to read the "Claude Code-credentials"
-Keychain item — choose **Always Allow**.
 
 ## Settings
 
 Available from the panel: refresh interval (1, 2, 5, or 10 minutes),
-language (auto / Türkçe / English), and "Launch at login" (registered via
-`SMAppService`, macOS's login-item API).
+language (auto / Türkçe / English), "Launch at login" (registered via
+`SMAppService`, macOS's login-item API), and setting up or removing the
+status line.
 
-Usage data refreshes on the chosen interval and via the panel's **Refresh**
-button (15 s cooldown). Opening the panel deliberately does **not** fire a
-request, so peeking at your stats never counts against the API's rate limit.
+The limits are picked up from the local status line file within seconds of
+Claude Code updating it. Today's tokens and cost come from the local
+transcript scan, which runs on the refresh interval, whenever you open the
+panel, when you press **Refresh**, and at midnight. Refresh can't make
+Claude Code report newer limits; the panel's footer shows when it last did.
+
+macOS ties the login item to the copy of the app that registered it, so
+enable "Launch at login" from the copy in the Applications folder. If macOS
+needs your approval, the panel says so and offers a button that opens
+System Settings › General › Login Items.
 
 ## Updates
 
@@ -138,20 +195,24 @@ daily check.
 
 ## Uninstall
 
-Quit from the panel, delete `ClaudeMeter.app`, and optionally remove
+First remove the status line from the panel's settings — this restores your
+previous status line; otherwise `~/.claude/settings.json` keeps pointing at
+the deleted app. Then quit from the panel, delete `ClaudeMeter.app`, and
+optionally remove `~/Library/Application Support/ClaudeMeter` (usage data and
+the settings backup),
 `~/Library/Preferences/com.kadiraydinli.claudemeter.plist` (settings) and the
 login-item entry if "Launch at login" was enabled (toggle it off first, or
 remove it in System Settings → General → Login Items).
 
 ## Notes
 
-- The usage endpoint is not officially documented; the parser is deliberately
-  tolerant and verified against live responses. If Anthropic changes the response
-  shape, the panel shows a parse notice and keeps the last known data.
-- A 429 ("server busy") is normal under heavy account use; the app backs off and
-  retries on the next tick. Refresh requests are throttled client-side as well.
+- On plans without a 5-hour session limit, Claude Code reports only the weekly
+  window: the session row is hidden and the menu bar gauge tracks the weekly
+  limit.
 - This is an unofficial personal tool, not affiliated with or endorsed by
-  Anthropic. Cost figures are estimates.
+  Anthropic. Cost figures are estimates: they show what today's tokens would
+  cost at public API list prices (as of 2026-12-26), not what a subscription
+  is charged, and they only cover Claude Code sessions on this machine.
 
 ## License
 

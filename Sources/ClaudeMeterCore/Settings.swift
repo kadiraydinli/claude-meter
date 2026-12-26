@@ -1,7 +1,6 @@
 import Foundation
 
-/// Port of claude-meter-tauri/src-tauri/src/settings.rs, backed by UserDefaults
-/// instead of a settings.json file.
+/// The panel's settings, stored in UserDefaults.
 public struct AppSettings: Equatable, Sendable {
     public var refreshSecs: Int
     public var lang: String
@@ -13,8 +12,10 @@ public struct AppSettings: Equatable, Sendable {
 }
 
 public enum SettingsStore {
-    /// Conservative polling choices — 1 req/min proved enough to trip the API's
-    /// rate limit on busy days, so the floor is 60s and the default is 5 minutes.
+    /// Refresh interval choices. The interval only drives the local transcript
+    /// scan (today's tokens/cost) and the daily update check — limits come from
+    /// the status line snapshot, which is polled separately. Floor 60s, default
+    /// 5 minutes.
     public static let allowedSecs = [60, 120, 300, 600]
 
     public static let allowedLangs = ["auto", "tr", "en"]

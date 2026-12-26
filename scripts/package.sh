@@ -48,7 +48,13 @@ ln -s /Applications "$DMG_STAGE/Applications"
 
 DMG_PATH="$DIST_DIR/${APP_NAME}_${VERSION}_aarch64.dmg"
 rm -f "$DMG_PATH"
-hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+# `hdiutil create` is deprecated where diskutil can do the job; older macOS
+# versions only have hdiutil.
+if diskutil image create from --help >/dev/null 2>&1; then
+    diskutil image create from --format UDZO --volumeName "$APP_NAME" "$DMG_STAGE" "$DMG_PATH"
+else
+    hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"
+fi
 rm -rf "$DMG_STAGE"
 
 echo "==> Done: $APP_BUNDLE, $DMG_PATH"
