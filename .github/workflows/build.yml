@@ -11,10 +11,10 @@ jobs:
     permissions:
       contents: write # tag builds publish a GitHub Release
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: swift test
       - run: bash scripts/package.sh
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: ClaudeMeter-macos
           path: dist/*.dmg
@@ -35,4 +35,4 @@ jobs:
             ```
             (or allow it via System Settings → Privacy & Security → "Open Anyway")
 
-            Requires Claude Code installed and signed in on the same machine.
+            Requires Claude Code installed on the same machine.
