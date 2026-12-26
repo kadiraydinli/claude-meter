@@ -85,8 +85,8 @@ public final class StateController {
     /// Fired whenever the payload actually changed — the menu bar hook.
     public var onPayloadChange: ((AppPayload) -> Void)?
 
-    /// Minimum spacing between two refresh attempts, whatever triggered them
-    /// (timer, manual button, wake) — collapses bursts into one.
+    /// Minimum spacing between two periodic refreshes (timer, wake, midnight)
+    /// — collapses bursts into one.
     nonisolated static let minRefreshSpacingSecs: TimeInterval = 3
     /// The release check runs once per day...
     nonisolated static let updateCheckSpacingSecs: TimeInterval = 24 * 60 * 60
@@ -223,17 +223,24 @@ public final class StateController {
 
     // MARK: - Refresh
 
-    /// Performs one refresh cycle: today's stats and, when due, the release
-    /// check. (Limits are re-read too, so the button refreshes everything.)
+    /// Re-reads everything local, right away: limits and today's stats. For
+    /// when the user asks (button, opening the panel), so never throttled and
+    /// never waiting for the network.
+    public func refreshNow() async {
+        async let limits: Void = refreshLimits()
+        async let stats: Void = refreshToday()
+        _ = await (limits, stats)
+    }
+
+    /// The periodic refresh: everything local and, when due, the release check.
     public func refresh() async {
         let attempt = now()
         if StateController.shouldThrottle(now: attempt, lastAttempt: lastAttempt) { return }
         lastAttempt = attempt
 
-        async let limits: Void = refreshLimits()
-        async let stats: Void = refreshToday()
+        async let local: Void = refreshNow()
         async let release: Void = checkForUpdate()
-        _ = await (limits, stats, release)
+        _ = await (local, release)
     }
 
     private func refreshToday() async {

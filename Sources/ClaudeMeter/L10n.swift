@@ -23,6 +23,8 @@ public enum L10n {
         public let autostartMove: String
         public let autostartFailed: @Sendable (String) -> String
         public let refreshBtn: String
+        public let refreshing: String
+        public let refreshed: String
         public let quitBtn: String
         public let updated: @Sendable (String) -> String
         public let resetting: String
@@ -122,8 +124,10 @@ public enum L10n {
         autostartMove: "Açılamadı. Uygulamayı Uygulamalar (Applications) klasörüne taşıyıp oradan açtıktan sonra tekrar deneyin.",
         autostartFailed: { e in "Açılamadı: \(e)" },
         refreshBtn: "Yenile",
+        refreshing: "Yenileniyor…",
+        refreshed: "✓ Güncel",
         quitBtn: "Çıkış",
-        updated: { t in "Güncellendi \(t)" },
+        updated: { t in "Son limit verisi \(t)" },
         resetting: "sıfırlanıyor…",
         resetsIn: { t in "\(t) sonra sıfırlanır" },
         day: "gün",
@@ -163,8 +167,10 @@ public enum L10n {
         autostartMove: "Couldn't enable. Move the app to the Applications folder, open it from there, then try again.",
         autostartFailed: { e in "Couldn't enable: \(e)" },
         refreshBtn: "Refresh",
+        refreshing: "Refreshing…",
+        refreshed: "✓ Up to date",
         quitBtn: "Quit",
-        updated: { t in "Updated \(t)" },
+        updated: { t in "Last limit data \(t)" },
         resetting: "resetting…",
         resetsIn: { t in "resets in \(t)" },
         day: "d",

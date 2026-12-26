@@ -97,10 +97,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // build debounces the identical race by 300 ms).
         if Date().timeIntervalSince(lastClosedAt) < Self.closeDebounce { return }
 
-        // Opening the panel deliberately does NOT trigger a refresh: limits
-        // already follow the status line snapshot poll, and today's stats
-        // (a local transcript scan) come from the interval timer and the
-        // manual refresh button.
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         // Global monitors only see events delivered to OTHER apps, so clicks
         // inside the popover never land here — any hit means "outside".

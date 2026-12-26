@@ -26,9 +26,12 @@ private enum Palette {
 struct PanelView: View {
     let controller: StateController
 
-    /// Seconds left on the manual-refresh cooldown (0 = ready).
-    @State private var cooldown = 0
-    @State private var cooldownTask: Task<Void, Never>?
+    /// What the refresh button shows: every press visibly runs and finishes,
+    /// even when there was nothing new to pick up.
+    @State private var refreshState = RefreshState.idle
+
+    private enum RefreshState { case idle, running, done }
+
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     /// Why the last launch-at-login change didn't take, shown under the toggle.
     @State private var launchAtLoginIssue: LaunchAtLoginIssue?
@@ -42,8 +45,6 @@ struct PanelView: View {
     /// Custom status-dot tooltip; the system `.help()` tooltip never fires in
     /// a popover of an inactive `.accessory` app.
     @State private var statusTipShown = false
-
-    private static let cooldownSecs = 15
 
     var body: some View {
         let payload = controller.payload
@@ -70,11 +71,12 @@ struct PanelView: View {
         .foregroundStyle(Palette.text)
         .font(.system(size: 13))
         .preferredColorScheme(.dark)
-        // The login item can be switched in System Settings at any time, so
-        // read its status anew whenever the panel opens.
+        // Opening the panel shows current numbers, and the login item's status
+        // anew: it can be switched in System Settings at any time.
         .onReceive(NotificationCenter.default.publisher(for: NSPopover.willShowNotification)) { _ in
             launchAtLogin = SMAppService.mainApp.status == .enabled
             if launchAtLogin { launchAtLoginIssue = nil }
+            Task { await controller.refreshNow() }
         }
     }
 
@@ -417,11 +419,8 @@ struct PanelView: View {
                 .foregroundStyle(Palette.text3)
             Spacer()
             HStack(spacing: 7) {
-                Button(cooldown > 0 ? "\(t.refreshBtn) (\(cooldown))" : t.refreshBtn) {
-                    startRefresh()
-                }
-                .disabled(cooldown > 0)
-                .monospacedDigit()
+                Button(refreshLabel(t)) { startRefresh() }
+                    .disabled(refreshState != .idle)
 
                 Button(t.quitBtn) { NSApp.terminate(nil) }
                     .foregroundStyle(Palette.softRed)
@@ -434,20 +433,22 @@ struct PanelView: View {
         .padding(.top, 2)
     }
 
-    /// Manual refresh with a 15 s cooldown counted down on the button label.
-    @MainActor
+    private func refreshLabel(_ t: L10n.Table) -> String {
+        switch refreshState {
+        case .idle: t.refreshBtn
+        case .running: t.refreshing
+        case .done: t.refreshed
+        }
+    }
+
     private func startRefresh() {
-        guard cooldown == 0 else { return }
-        Task { await controller.refresh() }
-        cooldown = Self.cooldownSecs
-        cooldownTask?.cancel()
-        // Explicitly main-actor: the loop drives SwiftUI state every second.
-        cooldownTask = Task { @MainActor in
-            while cooldown > 0 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled { return }
-                cooldown -= 1
-            }
+        guard refreshState == .idle else { return }
+        refreshState = .running
+        Task {
+            await controller.refreshNow()
+            refreshState = .done
+            try? await Task.sleep(for: .seconds(1.5))
+            refreshState = .idle
         }
     }
 

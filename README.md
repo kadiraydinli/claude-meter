@@ -152,9 +152,10 @@ language (auto / Türkçe / English), "Launch at login" (registered via
 status line.
 
 The limits are picked up from the local status line file within seconds of
-Claude Code updating it. The refresh interval and the panel's **Refresh**
-button (15 s cooldown) are for the local transcript scan behind today's
-tokens and cost; those also start over right at midnight.
+Claude Code updating it. Today's tokens and cost come from the local
+transcript scan, which runs on the refresh interval, whenever you open the
+panel, when you press **Refresh**, and at midnight. Refresh can't make
+Claude Code report newer limits; the panel's footer shows when it last did.
 
 macOS ties the login item to the copy of the app that registered it, so
 enable "Launch at login" from the copy in the Applications folder. If macOS

@@ -248,4 +248,28 @@ final class StateControllerTests: XCTestCase {
         await controller.refresh()
         XCTAssertEqual(published, 0)
     }
+
+    @MainActor
+    func testManualRefreshIsNeitherThrottledNorWaitingForTheNetwork() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let releases = FakeReleases([]), now = Date()
+        let controller = StateController(
+            defaults: defaults, appVersion: "0.2.0", now: { now },
+            scanner: TranscriptScanner(root: root), latestReleaseTag: { await releases.next() }
+        )
+        await controller.refresh()
+        XCTAssertTrue(controller.payload.today.isEmpty)
+
+        // New usage right after the periodic refresh (same instant): the
+        // button must still pick it up.
+        let time = now.formatted(.iso8601)
+        try Data(#"{"type":"assistant","timestamp":"\#(time)","requestId":"r","message":{"id":"m","model":"claude-opus-5","usage":{"output_tokens":7}}}"#.utf8)
+            .write(to: root.appendingPathComponent("a.jsonl"))
+        await controller.refreshNow()
+        XCTAssertEqual(controller.payload.today.first?.tokens, 7)
+        let calls = await releases.calls
+        XCTAssertEqual(calls, 1)
+    }
 }
