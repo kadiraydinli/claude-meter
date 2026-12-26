@@ -10,6 +10,9 @@ public enum StatuslineInstaller {
     public enum InstallError: Error, Equatable {
         /// settings.json exists but isn't a JSON object — left untouched.
         case unreadableSettings
+        /// The app runs from a disk image or a Gatekeeper-translocated copy:
+        /// a path that will be gone, so nothing must point at it.
+        case temporaryLocation
     }
 
     static let flag = "--statusline"
@@ -36,7 +39,16 @@ public enum StatuslineInstaller {
     }
 
     private static func readSettings(_ url: URL) throws -> [String: Any] {
-        guard let data = try? Data(contentsOf: url) else { return [:] } // no file yet
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return [:] // no file yet
+        } catch {
+            // It exists but can't be read. Treating that as "no file" would
+            // replace the user's settings with just our entry.
+            throw InstallError.unreadableSettings
+        }
         if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return [:] }
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw InstallError.unreadableSettings
@@ -57,6 +69,12 @@ public enum StatuslineInstaller {
         try data.write(to: url, options: .atomic)
     }
 
+    /// Disk images and translocated apps are both mounted read-only.
+    static func isTemporaryLocation(_ path: String) -> Bool {
+        var volume = statfs()
+        return statfs(path, &volume) == 0 && volume.f_flags & UInt32(MNT_RDONLY) != 0
+    }
+
     /// True when settings.json points the status line at exactly this binary.
     public static func isInstalled(settingsURL: URL = defaultSettingsURL(), binaryPath: String) -> Bool {
         let settings = (try? readSettings(settingsURL.resolvingSymlinksInPath())) ?? [:]
@@ -69,6 +87,7 @@ public enum StatuslineInstaller {
         binaryPath: String,
         dataDir: URL = StatuslineBridge.dataDir()
     ) throws {
+        if isTemporaryLocation(binaryPath) { throw InstallError.temporaryLocation }
         let url = settingsURL.resolvingSymlinksInPath() // keep a symlinked dotfile a symlink
         var settings = try readSettings(url)
         var statusLine = settings["statusLine"] as? [String: Any] ?? [:]

@@ -379,4 +379,33 @@ final class StatuslineInstallerTests: XCTestCase {
         XCTAssertFalse(StatuslineInstaller.isOurs("~/ClaudeMeter-tools/my.sh --statusline"))
         XCTAssertTrue(StatuslineInstaller.isOurs("'/Users/x/Apps/ClaudeMeter.app/Contents/MacOS/ClaudeMeter' --statusline"))
     }
+
+    func testUnreadableSettingsFileIsNeverReplaced() throws {
+        try writeSettings(#"{"model":"opus"}"#)
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: settingsURL.path)
+        XCTAssertThrowsError(try StatuslineInstaller.install(settingsURL: settingsURL, binaryPath: appBinary, dataDir: dataDir)) {
+            XCTAssertEqual($0 as? StatuslineInstaller.InstallError, .unreadableSettings)
+        }
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+        XCTAssertEqual(try String(contentsOf: settingsURL, encoding: .utf8), #"{"model":"opus"}"#)
+    }
+
+    func testInstallKeepsFilePermissions() throws {
+        try writeSettings("{}")
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+        try StatuslineInstaller.install(settingsURL: settingsURL, binaryPath: appBinary, dataDir: dataDir)
+        XCTAssertEqual(try fm.attributesOfItem(atPath: settingsURL.path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    func testRefusesToPointAtAReadOnlyVolume() throws {
+        // The sealed system volume stands in for a mounted disk image.
+        let path = "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"
+        XCTAssertThrowsError(try StatuslineInstaller.install(settingsURL: settingsURL, binaryPath: path, dataDir: dataDir)) {
+            XCTAssertEqual($0 as? StatuslineInstaller.InstallError, .temporaryLocation)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: settingsURL.path))
+        XCTAssertFalse(StatuslineInstaller.isTemporaryLocation(NSTemporaryDirectory()))
+    }
 }

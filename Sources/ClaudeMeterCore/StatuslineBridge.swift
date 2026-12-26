@@ -36,6 +36,7 @@ public struct StatuslineSnapshot: Codable, Equatable, Sendable {
 public enum StatuslineBridge {
     static let snapshotFile = "usage.json"
     static let wrappedFile = "wrapped-statusline.json"
+    static let lockFile = "usage.lock"
     static let nestedEnvKey = "CLAUDEMETER_STATUSLINE"
 
     /// A window missing from new data is kept this long past its reset, so a
@@ -68,7 +69,7 @@ public enum StatuslineBridge {
         func window(_ key: String) -> StatuslineSnapshot.Window? {
             guard let w = limits[key] as? [String: Any],
                   let used = (w["used_percentage"] as? NSNumber)?.doubleValue else { return nil }
-            return .init(usedPercentage: used, resetsAt: (w["resets_at"] as? NSNumber)?.doubleValue)
+            return .init(usedPercentage: min(max(used, 0), 100), resetsAt: (w["resets_at"] as? NSNumber)?.doubleValue)
         }
         return (window("five_hour"), window("seven_day"))
     }
@@ -81,7 +82,8 @@ public enum StatuslineBridge {
         now: Date
     ) -> StatuslineSnapshot {
         let t = now.timeIntervalSince1970
-        let oldIsRecent = old.map { t - $0.capturedAt < staleGuardSecs } ?? false
+        // (A timestamp in the future means the clock was set back: not recent.)
+        let oldIsRecent = old.map { (0..<staleGuardSecs).contains(t - $0.capturedAt) } ?? false
         // Set when stored data was preferred over what this run reported.
         var keptOld = false
 
@@ -161,12 +163,29 @@ public enum StatuslineBridge {
     @discardableResult
     static func record(input: Data, dir: URL, now: Date) -> String? {
         guard let (fiveHour, sevenDay) = parseRateLimits(input) else { return nil }
-        let snapshot = merge(old: load(dir: dir), fiveHour: fiveHour, sevenDay: sevenDay, now: now)
-        try? save(snapshot, dir: dir) // a status line must never fail loudly
+        withLock(dir: dir) {
+            let snapshot = merge(old: load(dir: dir), fiveHour: fiveHour, sevenDay: sevenDay, now: now)
+            try? save(snapshot, dir: dir) // a status line must never fail loudly
+        }
         let parts = [("5h", fiveHour), ("7d", sevenDay)].compactMap { label, w in
             w.map { "\(label) \(Int($0.usedPercentage.rounded()))%" }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Serializes load-merge-save between concurrent sessions, so that none
+    /// overwrites the other's newer data. Waits briefly at most: showing the
+    /// status line matters more than one update.
+    private static func withLock(dir: URL, _ body: () -> Void) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fd = open(dir.appendingPathComponent(lockFile).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return body() }
+        defer { close(fd) } // also releases the lock
+        for _ in 0..<100 {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { break }
+            usleep(2_000)
+        }
+        body()
     }
 
     /// The status line command that was configured before ClaudeMeter took

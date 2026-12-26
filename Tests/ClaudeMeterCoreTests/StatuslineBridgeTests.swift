@@ -436,4 +436,44 @@ final class StatuslineBridgeTests: XCTestCase {
         XCTAssertEqual(StatuslineBridge.run(input: input, dir: dir, now: now), 0)
         XCTAssertEqual(StatuslineBridge.load(dir: dir)?.sevenDay?.usedPercentage, 82)
     }
+
+    // MARK: - robustness
+
+    func testConcurrentSessionsDoNotOverwriteNewerData() {
+        // 40 sessions report the same window at once; the highest reading is
+        // the newest one and must be what is left on disk, every time.
+        let (now, reset) = (self.now, t + 9000)
+        for round in 0..<10 {
+            let dir = self.dir.appendingPathComponent("round\(round)", isDirectory: true)
+            DispatchQueue.concurrentPerform(iterations: 40) { i in
+                let input = #"{"rate_limits":{"five_hour":{"used_percentage":\#(i + 1),"resets_at":\#(reset)}}}"#
+                StatuslineBridge.record(input: Data(input.utf8), dir: dir, now: now)
+            }
+            XCTAssertEqual(StatuslineBridge.load(dir: dir)?.fiveHour?.usedPercentage, 40, "round \(round)")
+        }
+    }
+
+    func testOutOfRangePercentageIsClamped() {
+        let input = #"{"rate_limits":{"five_hour":{"used_percentage":1e300,"resets_at":\#(t + 9000)},"seven_day":{"used_percentage":-3}}}"#
+        XCTAssertEqual(StatuslineBridge.record(input: data(input), dir: dir, now: now), "5h 100% · 7d 0%")
+    }
+
+    func testCorruptSnapshotFileIsReplaced() throws {
+        try data("{\"capturedAt\": 17").write(to: snapshotURL)
+        XCTAssertNil(StatuslineBridge.load(dir: dir))
+        StatuslineBridge.record(input: data(fullInput), dir: dir, now: now)
+        XCTAssertEqual(StatuslineBridge.load(dir: dir)?.sevenDay?.usedPercentage, 41.2)
+    }
+
+    func testSnapshotFromTheFutureDoesNotBlockUpdates() {
+        // The clock was set back: the stored timestamp lies a year ahead.
+        let old = StatuslineSnapshot(
+            fiveHour: Window(usedPercentage: 90, resetsAt: t + 9000), sevenDay: nil, capturedAt: t + 31_536_000
+        )
+        let merged = StatuslineBridge.merge(
+            old: old, fiveHour: Window(usedPercentage: 5, resetsAt: t + 9000), sevenDay: nil, now: now
+        )
+        XCTAssertEqual(merged.fiveHour?.usedPercentage, 5)
+        XCTAssertEqual(merged.capturedAt, t)
+    }
 }
