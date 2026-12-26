@@ -81,7 +81,8 @@ Until this is done, the panel shows a **Set up** button. Clicking it adds a
 - **Changed your mind?** Remove it from the panel's settings; your previous
   status line is restored.
 - **Moved the app?** Run the setup again — the command points at the app's
-  path.
+  path. For the same reason, setup is refused while the app runs straight
+  from the disk image; move it to the Applications folder first.
 
 The numbers appear after Claude Code's next response.
 
@@ -103,7 +104,7 @@ assembles `dist/ClaudeMeter.app`, ad-hoc code-signs it, and wraps it in a
 | Piece | Source | Notes |
 |---|---|---|
 | Limit percentages | Claude Code's [status line](https://code.claude.com/docs/en/statusline) data: `ClaudeMeter --statusline` receives `rate_limits` and writes it to `~/Library/Application Support/ClaudeMeter/usage.json` | Documented by Anthropic. Local file only — no credentials, no network |
-| Today's tokens/cost | Local JSONL transcript scan with message de-duplication | Cost is an estimate from a built-in price table: per model version, 5-minute vs 1-hour cache writes, fast mode, priced per request |
+| Today's tokens/cost | Local JSONL transcript scan with message de-duplication. The first scan after launch streams today's files; later ones only read newly appended lines | Cost is an estimate from a built-in price table: per model version, 5-minute vs 1-hour cache writes, fast mode, priced per request |
 
 ### Limitations
 
@@ -152,8 +153,8 @@ status line.
 
 The limits are picked up from the local status line file within seconds of
 Claude Code updating it. The refresh interval and the panel's **Refresh**
-button (15 s cooldown) only drive the local transcript scan for today's
-tokens and cost.
+button (15 s cooldown) are for the local transcript scan behind today's
+tokens and cost; those also start over right at midnight.
 
 macOS ties the login item to the copy of the app that registered it, so
 enable "Launch at login" from the copy in the Applications folder. If macOS
